@@ -9,8 +9,8 @@ from pathlib import Path
 class ImageViewer:
     def __init__(self, root):
         self.root = root
-        self.root.title("圖片瀏覽器 - Image Viewer")
-        self.root.geometry("1000x700")
+        self.root.title("圖片瀏覽器 - Image Viewer (進階版)")
+        self.root.geometry("1200x800")
         self.root.configure(bg="#2b2b2b")
         
         # 變數初始化
@@ -19,8 +19,16 @@ class ImageViewer:
         self.current_photo = None
         self.output_folder = Path("selected_images")
         
-        # 創建輸出資料夾
-        self.output_folder.mkdir(exist_ok=True)
+        # 圖片縮放和移動相關變數
+        self.original_image = None  # 原始圖片
+        self.scale = 1.0  # 當前縮放比例
+        self.min_scale = 0.1  # 最小縮放比例
+        self.max_scale = 5.0  # 最大縮放比例
+        self.offset_x = 0  # X 軸偏移
+        self.offset_y = 0  # Y 軸偏移
+        self.drag_start_x = 0  # 拖曳起始 X
+        self.drag_start_y = 0  # 拖曳起始 Y
+        self.is_dragging = False  # 是否正在拖曳
         
         # 建立 UI
         self.create_widgets()
@@ -33,7 +41,7 @@ class ImageViewer:
         
         title_label = tk.Label(
             title_frame, 
-            text="🖼️ 圖片瀏覽器", 
+            text="圖片瀏覽器 - 進階版", 
             font=("Microsoft YaHei UI", 20, "bold"),
             bg="#1e1e1e",
             fg="#ffffff"
@@ -47,7 +55,7 @@ class ImageViewer:
         # 選擇資料夾按鈕
         self.select_folder_btn = tk.Button(
             control_frame,
-            text="📁 選擇資料夾",
+            text="選擇資料夾",
             command=self.select_folder,
             font=("Microsoft YaHei UI", 12, "bold"),
             bg="#4CAF50",
@@ -64,7 +72,7 @@ class ImageViewer:
         # 複製按鈕
         self.copy_btn = tk.Button(
             control_frame,
-            text="📋 複製到新資料夾",
+            text="複製到新資料夾",
             command=self.copy_current_image,
             font=("Microsoft YaHei UI", 12, "bold"),
             bg="#2196F3",
@@ -79,6 +87,24 @@ class ImageViewer:
         )
         self.copy_btn.pack(side=tk.LEFT, padx=5)
         
+        # 重置縮放按鈕
+        self.reset_btn = tk.Button(
+            control_frame,
+            text="重置縮放",
+            command=self.reset_zoom,
+            font=("Microsoft YaHei UI", 12, "bold"),
+            bg="#9C27B0",
+            fg="white",
+            activebackground="#7B1FA2",
+            activeforeground="white",
+            relief=tk.FLAT,
+            padx=20,
+            pady=10,
+            cursor="hand2",
+            state=tk.DISABLED
+        )
+        self.reset_btn.pack(side=tk.LEFT, padx=5)
+        
         # 檔案資訊標籤
         self.info_label = tk.Label(
             control_frame,
@@ -89,18 +115,34 @@ class ImageViewer:
         )
         self.info_label.pack(side=tk.LEFT, padx=20)
         
-        # 圖片顯示區域
+        # 圖片顯示區域（使用 Canvas 以支援縮放和移動）
         image_container = tk.Frame(self.root, bg="#1e1e1e", relief=tk.SUNKEN, bd=2)
         image_container.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
         
-        self.image_label = tk.Label(
+        self.canvas = tk.Canvas(
             image_container,
-            text="尚未載入圖片\n\n請點擊「選擇資料夾」開始",
-            font=("Microsoft YaHei UI", 14),
             bg="#1e1e1e",
-            fg="#888888"
+            highlightthickness=0,
+            cursor="crosshair"
         )
-        self.image_label.pack(expand=True)
+        self.canvas.pack(fill=tk.BOTH, expand=True)
+        
+        # 初始提示文字
+        self.canvas.create_text(
+            600, 300,
+            text="尚未載入圖片\n\n請點擊「選擇資料夾」開始\n\n提示：載入圖片後可使用滑鼠滾輪縮放，拖曳移動",
+            font=("Microsoft YaHei UI", 14),
+            fill="#888888",
+            tags="placeholder"
+        )
+        
+        # 綁定滑鼠事件
+        self.canvas.bind("<MouseWheel>", self.on_mouse_wheel)  # Windows
+        self.canvas.bind("<Button-4>", self.on_mouse_wheel)    # Linux 向上滾動
+        self.canvas.bind("<Button-5>", self.on_mouse_wheel)    # Linux 向下滾動
+        self.canvas.bind("<ButtonPress-1>", self.on_drag_start)
+        self.canvas.bind("<B1-Motion>", self.on_drag_motion)
+        self.canvas.bind("<ButtonRelease-1>", self.on_drag_end)
         
         # 導航按鈕區域
         nav_frame = tk.Frame(self.root, bg="#2b2b2b")
@@ -109,7 +151,7 @@ class ImageViewer:
         # 上一張按鈕
         self.prev_btn = tk.Button(
             nav_frame,
-            text="⬅️ 上一張",
+            text="<< 上一張",
             command=self.show_previous,
             font=("Microsoft YaHei UI", 12, "bold"),
             bg="#FF9800",
@@ -127,7 +169,7 @@ class ImageViewer:
         # 下一張按鈕
         self.next_btn = tk.Button(
             nav_frame,
-            text="下一張 ➡️",
+            text="下一張 >>",
             command=self.show_next,
             font=("Microsoft YaHei UI", 12, "bold"),
             bg="#FF9800",
@@ -142,7 +184,7 @@ class ImageViewer:
         )
         self.next_btn.pack(side=tk.RIGHT, padx=5)
         
-        # 進度資訊
+        # 進度和縮放資訊
         self.progress_label = tk.Label(
             nav_frame,
             text="",
@@ -152,10 +194,23 @@ class ImageViewer:
         )
         self.progress_label.pack(side=tk.LEFT, expand=True)
         
+        # 縮放資訊
+        self.zoom_label = tk.Label(
+            nav_frame,
+            text="",
+            font=("Microsoft YaHei UI", 11, "bold"),
+            bg="#2b2b2b",
+            fg="#FF9800"
+        )
+        self.zoom_label.pack(side=tk.RIGHT, padx=20)
+        
         # 鍵盤快捷鍵
         self.root.bind("<Left>", lambda e: self.show_previous())
         self.root.bind("<Right>", lambda e: self.show_next())
         self.root.bind("<Control-c>", lambda e: self.copy_current_image())
+        self.root.bind("<Control-0>", lambda e: self.reset_zoom())
+        self.root.bind("<Control-plus>", lambda e: self.zoom_in())
+        self.root.bind("<Control-minus>", lambda e: self.zoom_out())
         
     def select_folder(self):
         """選擇資料夾並載入圖片"""
@@ -185,6 +240,7 @@ class ImageViewer:
         self.prev_btn.config(state=tk.NORMAL)
         self.next_btn.config(state=tk.NORMAL)
         self.copy_btn.config(state=tk.NORMAL)
+        self.reset_btn.config(state=tk.NORMAL)
         
         # 顯示第一張圖片
         self.show_image()
@@ -199,26 +255,23 @@ class ImageViewer:
         image_path = self.image_list[self.current_index]
         
         try:
-            # 載入圖片
-            image = Image.open(image_path)
+            # 載入原始圖片
+            self.original_image = Image.open(image_path)
             
-            # 計算縮放比例以適應顯示區域（保持寬高比）
-            max_width = 950
-            max_height = 450
+            # 重置縮放和偏移
+            self.scale = 1.0
+            self.offset_x = 0
+            self.offset_y = 0
             
-            image.thumbnail((max_width, max_height), Image.Resampling.LANCZOS)
-            
-            # 轉換為 PhotoImage
-            self.current_photo = ImageTk.PhotoImage(image)
-            
-            # 更新圖片標籤
-            self.image_label.config(image=self.current_photo, text="", bg="#1e1e1e")
+            # 更新顯示
+            self.update_image_display()
             
             # 更新檔案資訊
             filename = os.path.basename(image_path)
             file_size = os.path.getsize(image_path) / 1024  # KB
+            img_width, img_height = self.original_image.size
             self.info_label.config(
-                text=f"📄 檔名: {filename} | 大小: {file_size:.1f} KB"
+                text=f"檔名: {filename} | 大小: {file_size:.1f} KB | 尺寸: {img_width}x{img_height}"
             )
             
             # 更新進度資訊
@@ -228,6 +281,165 @@ class ImageViewer:
             
         except Exception as e:
             messagebox.showerror("錯誤", f"無法載入圖片：{str(e)}")
+    
+    def update_image_display(self):
+        """更新圖片顯示（應用縮放和偏移）"""
+        if self.original_image is None:
+            return
+        
+        # 清除 canvas
+        self.canvas.delete("all")
+        
+        # 獲取 canvas 尺寸
+        self.canvas.update()
+        canvas_width = self.canvas.winfo_width()
+        canvas_height = self.canvas.winfo_height()
+        
+        # 計算初始縮放以適應視窗
+        img_width, img_height = self.original_image.size
+        scale_w = (canvas_width - 40) / img_width
+        scale_h = (canvas_height - 40) / img_height
+        initial_scale = min(scale_w, scale_h, 1.0)  # 不放大，只縮小
+        
+        # 應用縮放
+        final_scale = initial_scale * self.scale
+        new_width = int(img_width * final_scale)
+        new_height = int(img_height * final_scale)
+        
+        # 調整圖片大小
+        resized_image = self.original_image.resize(
+            (new_width, new_height),
+            Image.Resampling.LANCZOS
+        )
+        
+        # 轉換為 PhotoImage
+        self.current_photo = ImageTk.PhotoImage(resized_image)
+        
+        # 計算圖片位置（居中 + 偏移）
+        x = canvas_width // 2 + self.offset_x
+        y = canvas_height // 2 + self.offset_y
+        
+        # 在 canvas 中顯示圖片
+        self.canvas.create_image(
+            x, y,
+            image=self.current_photo,
+            anchor=tk.CENTER,
+            tags="image"
+        )
+        
+        # 更新縮放資訊
+        zoom_percent = self.scale * 100
+        self.zoom_label.config(text=f"縮放: {zoom_percent:.0f}%")
+    
+    def on_mouse_wheel(self, event):
+        """滑鼠滾輪縮放"""
+        if self.original_image is None:
+            return
+        
+        # 獲取滑鼠位置
+        mouse_x = event.x
+        mouse_y = event.y
+        
+        # 計算縮放因子
+        if event.num == 5 or event.delta < 0:  # 向下滾動（縮小）
+            scale_factor = 0.9
+        else:  # 向上滾動（放大）
+            scale_factor = 1.1
+        
+        # 計算新的縮放比例
+        new_scale = self.scale * scale_factor
+        
+        # 限制縮放範圍
+        if new_scale < self.min_scale:
+            new_scale = self.min_scale
+        elif new_scale > self.max_scale:
+            new_scale = self.max_scale
+        
+        # 如果縮放比例沒有變化，直接返回
+        if new_scale == self.scale:
+            return
+        
+        # 計算縮放中心點相對於 canvas 中心的偏移
+        canvas_width = self.canvas.winfo_width()
+        canvas_height = self.canvas.winfo_height()
+        center_x = canvas_width // 2
+        center_y = canvas_height // 2
+        
+        # 調整偏移以保持滑鼠位置下的圖片點不變
+        scale_ratio = new_scale / self.scale
+        self.offset_x = center_x + (self.offset_x - center_x) * scale_ratio + (mouse_x - center_x) * (1 - scale_ratio)
+        self.offset_y = center_y + (self.offset_y - center_y) * scale_ratio + (mouse_y - center_y) * (1 - scale_ratio)
+        
+        # 更新縮放比例
+        self.scale = new_scale
+        
+        # 更新顯示
+        self.update_image_display()
+    
+    def on_drag_start(self, event):
+        """開始拖曳"""
+        if self.original_image is None:
+            return
+        
+        self.is_dragging = True
+        self.drag_start_x = event.x
+        self.drag_start_y = event.y
+        self.canvas.config(cursor="fleur")  # 改變游標為移動圖示
+    
+    def on_drag_motion(self, event):
+        """拖曳中"""
+        if not self.is_dragging or self.original_image is None:
+            return
+        
+        # 計算移動距離
+        dx = event.x - self.drag_start_x
+        dy = event.y - self.drag_start_y
+        
+        # 更新偏移
+        self.offset_x += dx
+        self.offset_y += dy
+        
+        # 更新起始位置
+        self.drag_start_x = event.x
+        self.drag_start_y = event.y
+        
+        # 更新顯示
+        self.update_image_display()
+    
+    def on_drag_end(self, event):
+        """結束拖曳"""
+        self.is_dragging = False
+        self.canvas.config(cursor="crosshair")
+    
+    def reset_zoom(self):
+        """重置縮放和位置"""
+        if self.original_image is None:
+            return
+        
+        self.scale = 1.0
+        self.offset_x = 0
+        self.offset_y = 0
+        self.update_image_display()
+    
+    def zoom_in(self):
+        """放大"""
+        if self.original_image is None:
+            return
+        
+        new_scale = self.scale * 1.2
+        if new_scale <= self.max_scale:
+            self.scale = new_scale
+            self.update_image_display()
+    
+    def zoom_out(self):
+        """縮小"""
+        if self.original_image is None:
+            return
+        
+        new_scale = self.scale * 0.8
+        if new_scale >= self.min_scale:
+            self.scale = new_scale
+            self.update_image_display()
     
     def show_previous(self):
         """顯示上一張圖片"""
@@ -252,9 +464,13 @@ class ImageViewer:
         
         current_image = self.image_list[self.current_index]
         filename = os.path.basename(current_image)
-        destination = self.output_folder / filename
         
         try:
+            # 確保輸出資料夾存在（自動建立）
+            self.output_folder.mkdir(parents=True, exist_ok=True)
+            
+            destination = self.output_folder / filename
+            
             # 如果檔案已存在，添加編號
             if destination.exists():
                 name, ext = os.path.splitext(filename)

@@ -285,9 +285,13 @@ class ImageViewer:
         
         current_image = self.image_list[self.current_index]
         filename = os.path.basename(current_image)
-        destination = self.output_folder / filename
         
         try:
+            # 確保輸出資料夾存在（自動建立）
+            self.output_folder.mkdir(parents=True, exist_ok=True)
+            
+            destination = self.output_folder / filename
+            
             # 如果檔案已存在，添加編號
             if destination.exists():
                 name, ext = os.path.splitext(filename)
