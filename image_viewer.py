@@ -3,7 +3,11 @@ from tkinter import filedialog, messagebox
 from PIL import Image, ImageTk
 import os
 import shutil
+import csv
+import numpy as np
+import cv2
 from pathlib import Path
+from datetime import datetime
 
 
 class ImageViewer:
@@ -18,6 +22,7 @@ class ImageViewer:
         self.current_index = 0
         self.current_photo = None
         self.output_folder = Path("selected_images")
+        self.original_folder = None  # 原始圖片資料夾路徑
         
         # 圖片縮放和移動相關變數
         self.original_image = None  # 原始圖片
@@ -29,6 +34,13 @@ class ImageViewer:
         self.drag_start_x = 0  # 拖曳起始 X
         self.drag_start_y = 0  # 拖曳起始 Y
         self.is_dragging = False  # 是否正在拖曳
+        self.has_dragged = False  # 是否有拖曳動作（用於區分點擊和拖曳）
+        
+        # 座標記錄相關變數
+        self.csv_file = Path("coordinates.csv")  # CSV 檔案路徑
+        self.mouse_x = 0  # 滑鼠 X 座標
+        self.mouse_y = 0  # 滑鼠 Y 座標
+        self.initialize_csv()  # 初始化 CSV 檔案
         
         # 建立 UI
         self.create_widgets()
@@ -105,6 +117,23 @@ class ImageViewer:
         )
         self.reset_btn.pack(side=tk.LEFT, padx=5)
         
+        # 設定原始圖片資料夾按鈕
+        self.set_original_folder_btn = tk.Button(
+            control_frame,
+            text="設定原始圖片資料夾",
+            command=self.set_original_folder,
+            font=("Microsoft YaHei UI", 12, "bold"),
+            bg="#FF5722",
+            fg="white",
+            activebackground="#E64A19",
+            activeforeground="white",
+            relief=tk.FLAT,
+            padx=20,
+            pady=10,
+            cursor="hand2"
+        )
+        self.set_original_folder_btn.pack(side=tk.LEFT, padx=5)
+        
         # 檔案資訊標籤
         self.info_label = tk.Label(
             control_frame,
@@ -143,6 +172,7 @@ class ImageViewer:
         self.canvas.bind("<ButtonPress-1>", self.on_drag_start)
         self.canvas.bind("<B1-Motion>", self.on_drag_motion)
         self.canvas.bind("<ButtonRelease-1>", self.on_drag_end)
+        self.canvas.bind("<Motion>", self.on_mouse_move)  # 追蹤滑鼠移動
         
         # 導航按鈕區域
         nav_frame = tk.Frame(self.root, bg="#2b2b2b")
@@ -204,13 +234,164 @@ class ImageViewer:
         )
         self.zoom_label.pack(side=tk.RIGHT, padx=20)
         
+        # 座標顯示標籤
+        self.coord_label = tk.Label(
+            nav_frame,
+            text="座標: (0, 0)",
+            font=("Microsoft YaHei UI", 11, "bold"),
+            bg="#2b2b2b",
+            fg="#00BCD4"
+        )
+        self.coord_label.pack(side=tk.RIGHT, padx=20)
+        
+        # HSV 色彩值顯示標籤
+        self.hsv_label = tk.Label(
+            nav_frame,
+            text="HSV: (-, -, -)",
+            font=("Microsoft YaHei UI", 11, "bold"),
+            bg="#2b2b2b",
+            fg="#FF9800"
+        )
+        self.hsv_label.pack(side=tk.RIGHT, padx=20)
+        
         # 鍵盤快捷鍵
         self.root.bind("<Left>", lambda e: self.show_previous())
         self.root.bind("<Right>", lambda e: self.show_next())
+        self.root.bind("<Home>", lambda e: self.jump_to_first())  # Home 鍵跳到第一張
+        self.root.bind("<End>", lambda e: self.jump_to_last())    # End 鍵跳到最後一張
+        self.root.bind("<Return>", lambda e: self.copy_current_image())  # Enter 鍵複製圖片
         self.root.bind("<Control-c>", lambda e: self.copy_current_image())
         self.root.bind("<Control-0>", lambda e: self.reset_zoom())
         self.root.bind("<Control-plus>", lambda e: self.zoom_in())
         self.root.bind("<Control-minus>", lambda e: self.zoom_out())
+    
+    def initialize_csv(self):
+        """初始化 CSV 檔案（如果不存在則建立表頭）"""
+        if not self.csv_file.exists():
+            try:
+                with open(self.csv_file, 'w', newline='', encoding='utf-8-sig') as f:
+                    writer = csv.writer(f)
+                    writer.writerow(['檔案名稱', 'X座標', 'Y座標'])
+            except Exception as e:
+                messagebox.showerror("錯誤", f"無法建立 CSV 檔案：{str(e)}")
+    
+    def on_mouse_move(self, event):
+        """追蹤滑鼠移動並更新座標顯示和 HSV 值"""
+        self.mouse_x = event.x
+        self.mouse_y = event.y
+        self.coord_label.config(text=f"座標: ({self.mouse_x}, {self.mouse_y})")
+        
+        # 計算並顯示 HSV 值
+        if self.original_image is not None:
+            hsv_text = self.get_pixel_hsv(event.x, event.y)
+            self.hsv_label.config(text=hsv_text)
+        else:
+            self.hsv_label.config(text="HSV: (-, -, -)")
+    
+    def save_coordinates(self):
+        """儲存當前圖片檔名和滑鼠座標到 CSV"""
+        if not self.image_list:
+            messagebox.showwarning("警告", "尚未載入圖片！")
+            return
+        
+        current_image = self.image_list[self.current_index]
+        filename = os.path.basename(current_image)
+        
+        try:
+            # 將資料寫入 CSV
+            with open(self.csv_file, 'a', newline='', encoding='utf-8-sig') as f:
+                writer = csv.writer(f)
+                writer.writerow([filename, self.mouse_x, self.mouse_y])
+            
+            # 顯示成功訊息（簡短提示）
+            self.info_label.config(
+                text=f"✓ 已記錄: {filename} ({self.mouse_x}, {self.mouse_y})"
+            )
+            
+            # 2秒後恢復原本的檔案資訊
+            self.root.after(2000, self.restore_info_label)
+            
+        except Exception as e:
+            messagebox.showerror("錯誤", f"無法儲存座標：{str(e)}")
+    
+    def restore_info_label(self):
+        """恢復檔案資訊標籤的原始內容"""
+        if self.image_list and self.original_image:
+            image_path = self.image_list[self.current_index]
+            filename = os.path.basename(image_path)
+            file_size = os.path.getsize(image_path) / 1024  # KB
+            img_width, img_height = self.original_image.size
+            self.info_label.config(
+                text=f"檔名: {filename} | 大小: {file_size:.1f} KB | 尺寸: {img_width}x{img_height}"
+            )
+    
+    def get_pixel_hsv(self, canvas_x, canvas_y):
+        """取得滑鼠位置像素的 HSV 值"""
+        if self.original_image is None:
+            return "HSV: (-, -, -)"
+        
+        try:
+            # 獲取 canvas 尺寸
+            self.canvas.update()
+            canvas_width = self.canvas.winfo_width()
+            canvas_height = self.canvas.winfo_height()
+            
+            # 計算初始縮放以適應視窗
+            img_width, img_height = self.original_image.size
+            scale_w = (canvas_width - 40) / img_width
+            scale_h = (canvas_height - 40) / img_height
+            initial_scale = min(scale_w, scale_h, 1.0)
+            
+            # 應用縮放
+            final_scale = initial_scale * self.scale
+            
+            # 計算圖片在 canvas 中的位置（居中 + 偏移）
+            center_x = canvas_width // 2 + self.offset_x
+            center_y = canvas_height // 2 + self.offset_y
+            
+            # 計算圖片的左上角位置
+            scaled_width = img_width * final_scale
+            scaled_height = img_height * final_scale
+            img_left = center_x - scaled_width / 2
+            img_top = center_y - scaled_height / 2
+            
+            # 將 canvas 座標轉換為圖片座標
+            img_x = (canvas_x - img_left) / final_scale
+            img_y = (canvas_y - img_top) / final_scale
+            
+            # 檢查是否在圖片範圍內
+            if img_x < 0 or img_x >= img_width or img_y < 0 or img_y >= img_height:
+                return "HSV: (-, -, -)"
+            
+            # 轉換為整數座標
+            img_x = int(img_x)
+            img_y = int(img_y)
+            
+            # 將 PIL Image 轉換為 numpy array
+            img_array = np.array(self.original_image)
+            
+            # 檢查圖片是否為 RGB 格式
+            if len(img_array.shape) == 2:  # 灰階圖片
+                return "HSV: (灰階圖片)"
+            elif img_array.shape[2] == 4:  # RGBA
+                # 移除 alpha 通道
+                img_array = img_array[:, :, :3]
+            
+            # 取得該像素的 RGB 值
+            pixel_rgb = img_array[img_y, img_x]
+            
+            # 轉換為 BGR (OpenCV 格式)
+            pixel_bgr = np.array([[pixel_rgb[::-1]]], dtype=np.uint8)
+            
+            # 轉換為 HSV
+            pixel_hsv = cv2.cvtColor(pixel_bgr, cv2.COLOR_BGR2HSV)[0][0]
+            
+            h, s, v = pixel_hsv
+            
+            return f"HSV: ({h}, {s}, {v})"
+            
+        except Exception as e:
+            return f"HSV: (錯誤)"
         
     def select_folder(self):
         """選擇資料夾並載入圖片"""
@@ -234,7 +415,21 @@ class ImageViewer:
         
         # 排序檔案列表
         self.image_list.sort()
-        self.current_index = 0
+        
+        # 詢問使用者要從第一張還是最後一張開始
+        start_choice = messagebox.askyesnocancel(
+            "選擇起始位置",
+            f"已載入 {len(self.image_list)} 張圖片！\n\n"
+            "要從哪裡開始檢視？\n\n"
+            "「是」= 從第一張開始\n"
+            "「否」= 從最後一張開始\n"
+            "「取消」= 從第一張開始"
+        )
+        
+        if start_choice is False:  # 選擇「否」，從最後一張開始
+            self.current_index = len(self.image_list) - 1
+        else:  # 選擇「是」或「取消」，從第一張開始
+            self.current_index = 0
         
         # 啟用按鈕
         self.prev_btn.config(state=tk.NORMAL)
@@ -242,10 +437,8 @@ class ImageViewer:
         self.copy_btn.config(state=tk.NORMAL)
         self.reset_btn.config(state=tk.NORMAL)
         
-        # 顯示第一張圖片
+        # 顯示圖片
         self.show_image()
-        
-        messagebox.showinfo("成功", f"已載入 {len(self.image_list)} 張圖片！")
         
     def show_image(self):
         """顯示當前圖片"""
@@ -382,6 +575,7 @@ class ImageViewer:
             return
         
         self.is_dragging = True
+        self.has_dragged = False  # 重置拖曳標記
         self.drag_start_x = event.x
         self.drag_start_y = event.y
         self.canvas.config(cursor="fleur")  # 改變游標為移動圖示
@@ -394,6 +588,10 @@ class ImageViewer:
         # 計算移動距離
         dx = event.x - self.drag_start_x
         dy = event.y - self.drag_start_y
+        
+        # 如果有移動，標記為拖曳狀態
+        if abs(dx) > 2 or abs(dy) > 2:  # 容許 2 像素的誤差
+            self.has_dragged = True
         
         # 更新偏移
         self.offset_x += dx
@@ -410,6 +608,10 @@ class ImageViewer:
         """結束拖曳"""
         self.is_dragging = False
         self.canvas.config(cursor="crosshair")
+        
+        # 如果沒有拖曳動作，視為點擊，記錄座標
+        if not self.has_dragged:
+            self.save_coordinates()
     
     def reset_zoom(self):
         """重置縮放和位置"""
@@ -457,8 +659,69 @@ class ImageViewer:
         self.current_index = (self.current_index + 1) % len(self.image_list)
         self.show_image()
     
+    def jump_to_first(self):
+        """跳到第一張圖片"""
+        if not self.image_list:
+            return
+        
+        self.current_index = 0
+        self.show_image()
+    
+    def jump_to_last(self):
+        """跳到最後一張圖片"""
+        if not self.image_list:
+            return
+        
+        self.current_index = len(self.image_list) - 1
+        self.show_image()
+    
+    def set_original_folder(self):
+        """設定原始圖片資料夾"""
+        folder_path = filedialog.askdirectory(title="選擇原始圖片資料夾")
+        
+        if folder_path:
+            self.original_folder = Path(folder_path)
+            messagebox.showinfo(
+                "成功",
+                f"已設定原始圖片資料夾:\n{self.original_folder}"
+            )
+    
+    def find_original_image(self, result_filename):
+        """根據 Result 檔名找到對應的 Original 檔案"""
+        if not self.original_folder or not self.original_folder.exists():
+            return None
+        
+        # 解析檔名格式: 20251222_171829_Webcam2_04_[Result].jpg
+        # 轉換為: 20251222_171829_Webcam2_00_Original.jpg
+        
+        # 移除副檔名
+        name_without_ext = os.path.splitext(result_filename)[0]
+        ext = os.path.splitext(result_filename)[1]
+        
+        # 檢查是否包含 [Result]
+        if "[Result]" not in name_without_ext and "[result]" not in name_without_ext.lower():
+            return None
+        
+        # 分割檔名
+        parts = name_without_ext.split('_')
+        
+        if len(parts) >= 4:
+            # 替換倒數第二個部分為 "00"
+            parts[-2] = "00"
+            # 替換最後一個部分為 "Original"
+            parts[-1] = "Original"
+            
+            # 重組檔名
+            original_filename = '_'.join(parts) + ext
+            original_path = self.original_folder / original_filename
+            
+            if original_path.exists():
+                return original_path
+        
+        return None
+    
     def copy_current_image(self):
-        """複製當前圖片到新資料夾"""
+        """複製當前圖片到新資料夾(智慧模式:如果是 Result 圖片則同時複製 Original 和 Result)"""
         if not self.image_list:
             return
         
@@ -466,30 +729,82 @@ class ImageViewer:
         filename = os.path.basename(current_image)
         
         try:
-            # 確保輸出資料夾存在（自動建立）
+            # 確保輸出資料夾存在(自動建立)
             self.output_folder.mkdir(parents=True, exist_ok=True)
             
-            destination = self.output_folder / filename
+            # 嘗試找到對應的 Original 圖片
+            original_image_path = self.find_original_image(filename)
             
-            # 如果檔案已存在，添加編號
-            if destination.exists():
-                name, ext = os.path.splitext(filename)
-                counter = 1
-                while destination.exists():
-                    new_filename = f"{name}_{counter}{ext}"
-                    destination = self.output_folder / new_filename
-                    counter += 1
+            copied_files = []  # 記錄已複製的檔案
             
-            # 複製檔案
-            shutil.copy2(current_image, destination)
-            
-            messagebox.showinfo(
-                "成功", 
-                f"圖片已複製到:\n{destination.absolute()}"
-            )
+            if original_image_path:
+                # 找到對應的 Original 圖片,同時複製 Original 和 Result
+                
+                # 1. 複製 Original 圖片
+                original_filename = os.path.basename(original_image_path)
+                original_destination = self.output_folder / original_filename
+                
+                # 如果檔案已存在,添加編號
+                if original_destination.exists():
+                    name, ext = os.path.splitext(original_filename)
+                    counter = 1
+                    while original_destination.exists():
+                        new_filename = f"{name}_{counter}{ext}"
+                        original_destination = self.output_folder / new_filename
+                        counter += 1
+                
+                # 複製 Original 檔案
+                shutil.copy2(original_image_path, original_destination)
+                copied_files.append(("Original", original_filename, original_destination))
+                
+                # 2. 複製當前 Result 圖片
+                result_destination = self.output_folder / filename
+                
+                # 如果檔案已存在,添加編號
+                if result_destination.exists():
+                    name, ext = os.path.splitext(filename)
+                    counter = 1
+                    while result_destination.exists():
+                        new_filename = f"{name}_{counter}{ext}"
+                        result_destination = self.output_folder / new_filename
+                        counter += 1
+                
+                # 複製 Result 檔案
+                shutil.copy2(current_image, result_destination)
+                copied_files.append(("Result", filename, result_destination))
+                
+                # 顯示成功訊息
+                messagebox.showinfo(
+                    "成功", 
+                    f"已同時複製 Original 和 Result 圖片!\n\n"
+                    f"✓ Original: {original_filename}\n"
+                    f"✓ Result: {filename}\n\n"
+                    f"目標資料夾:\n{self.output_folder.absolute()}"
+                )
+                
+            else:
+                # 沒有找到 Original 圖片,只複製當前圖片
+                destination = self.output_folder / filename
+                
+                # 如果檔案已存在,添加編號
+                if destination.exists():
+                    name, ext = os.path.splitext(filename)
+                    counter = 1
+                    while destination.exists():
+                        new_filename = f"{name}_{counter}{ext}"
+                        destination = self.output_folder / new_filename
+                        counter += 1
+                
+                # 複製檔案
+                shutil.copy2(current_image, destination)
+                
+                messagebox.showinfo(
+                    "成功", 
+                    f"圖片已複製到:\n{destination.absolute()}"
+                )
             
         except Exception as e:
-            messagebox.showerror("錯誤", f"複製失敗：{str(e)}")
+            messagebox.showerror("錯誤", f"複製失敗:{str(e)}")
 
 
 def main():
